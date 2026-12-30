@@ -92,6 +92,15 @@ def set_key_expiry(key_id, days, plan):
         )
         return result.rowcount == 1
 
+def delete_key(key_id):
+    with db() as conn:
+        key = conn.execute("SELECT id FROM keys WHERE id=%s FOR UPDATE", (key_id,)).fetchone()
+        if not key:
+            return False
+        conn.execute("DELETE FROM bindings WHERE key_id=%s", (key_id,))
+        conn.execute("DELETE FROM keys WHERE id=%s", (key_id,))
+        return True
+
 def sign_token(kid, device, plan, expires_at=None, activation_version=0):
     now = int(time.time())
     payload = {"p": PRODUCT_ID, "kid": kid, "d": device, "plan": plan, "v": activation_version,

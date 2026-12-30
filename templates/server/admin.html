@@ -100,6 +100,9 @@
     .expiry-edit form { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; gap: 6px; margin-top: 8px; }
     .expiry-edit input { min-height: 40px; }
     .expiry-edit button { min-height: 40px; white-space: nowrap; }
+    .key-delete { margin-top: 8px; max-width: 245px; }
+    .key-delete summary { color: var(--danger); cursor: pointer; font-size: .86rem; font-weight: 650; }
+    .key-delete p { margin: 6px 0 8px; color: var(--danger); font-size: .84rem; }
     .key-table td.empty { padding: 42px 16px; color: var(--muted); text-align: center; }
 
     .auth-main { display: grid; min-height: calc(100svh - 73px); align-content: center; padding-block: 40px; }
@@ -243,6 +246,15 @@
                           <input id="expiry-{{ row.id }}" name="days" type="number" inputmode="numeric" min="1" step="1" required>
                         </div>
                         <button class="quiet" type="submit">Save</button>
+                      </form>
+                    </details>
+                    <details class="key-delete">
+                      <summary>Delete key</summary>
+                      <p>This permanently removes the key and its device links.</p>
+                      <form method="post" action="{{ url_for('delete_key', key_id=row.id) }}">
+                        <input type="hidden" name="csrf" value="{{ csrf }}">
+                        <input type="hidden" name="confirm" value="delete">
+                        <button class="danger" type="submit">Delete permanently</button>
                       </form>
                     </details>
                   </td>

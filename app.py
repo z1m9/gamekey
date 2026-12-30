@@ -198,6 +198,18 @@ def logout():
     session.clear()
     return redirect(url_for("login"))
 
+@app.post("/admin/<int:key_id>/delete")
+def delete_key(key_id):
+    require_admin()
+    require_csrf()
+    if request.form.get("confirm") != "delete":
+        abort(400)
+    if gk_core.delete_key(key_id):
+        flash("Key permanently deleted.")
+    else:
+        flash("This key has already been deleted.")
+    return redirect(url_for("dashboard"))
+
 @app.template_filter("datefmt")
 def datefmt(value):
     return time.strftime("%d %b %Y", time.gmtime(value)) if value is not None else "Never"
