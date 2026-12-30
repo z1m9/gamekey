@@ -26,9 +26,11 @@ def init_db():
             plan TEXT NOT NULL DEFAULT 'standard',
             max_devices INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 1,
+            activation_version BIGINT NOT NULL DEFAULT 0,
             expires_at BIGINT,
             created_at BIGINT NOT NULL
         );
+        ALTER TABLE keys ADD COLUMN IF NOT EXISTS activation_version BIGINT NOT NULL DEFAULT 0;
         CREATE TABLE IF NOT EXISTS bindings(
             key_id BIGINT NOT NULL, device TEXT NOT NULL,
             bound_at BIGINT NOT NULL, last_seen BIGINT,
@@ -63,9 +65,36 @@ def generate_keys(count, plan="standard", max_devices=1, days=None):
         made.append(raw)
     conn.commit(); conn.close(); return made
 
-def sign_token(kid, device, plan, expires_at=None):
+def reset_devices(key_id, activation_version):
+    with db() as conn:
+        key = conn.execute(
+            "UPDATE keys SET activation_version=activation_version+1 "
+            "WHERE id=%s AND activation_version=%s RETURNING id",
+            (key_id, activation_version),
+        ).fetchone()
+        if key:
+            conn.execute("DELETE FROM bindings WHERE key_id=%s", (key_id,))
+
+def set_key_enabled(key_id, enabled):
+    with db() as conn:
+        conn.execute(
+            "UPDATE keys SET enabled=%s, activation_version=activation_version+%s "
+            "WHERE id=%s AND enabled<>%s",
+            (enabled, 1 - enabled, key_id, enabled),
+        )
+
+def set_key_expiry(key_id, days, plan):
+    expires_at = int(time.time()) + days * 86400
+    with db() as conn:
+        result = conn.execute(
+            "UPDATE keys SET expires_at=%s, plan=%s WHERE id=%s",
+            (expires_at, plan, key_id),
+        )
+        return result.rowcount == 1
+
+def sign_token(kid, device, plan, expires_at=None, activation_version=0):
     now = int(time.time())
-    payload = {"p": PRODUCT_ID, "kid": kid, "d": device, "plan": plan,
+    payload = {"p": PRODUCT_ID, "kid": kid, "d": device, "plan": plan, "v": activation_version,
                "iat": now, "exp": min(now + TOKEN_TTL, expires_at) if expires_at else now + TOKEN_TTL}
     body = b64u(json.dumps(payload, separators=(",", ":")).encode())
     msg = ("gk1." + body).encode()
@@ -103,7 +132,7 @@ def activate(key, device):
     else:
         conn.execute("UPDATE bindings SET last_seen=%s WHERE key_id=%s AND device=%s", (now, row["id"], device))
     conn.commit()
-    tok = sign_token(row["id"], device, row["plan"], row["expires_at"])
+    tok = sign_token(row["id"], device, row["plan"], row["expires_at"], row["activation_version"])
     conn.close(); return 200, {"token": tok}
 
 def validate(token, device):
@@ -113,6 +142,9 @@ def validate(token, device):
     conn = db()
     row = conn.execute("SELECT * FROM keys WHERE id=%s FOR UPDATE", (payload.get("kid"),)).fetchone()
     if not row or not row["enabled"]: conn.close(); return 401, {"error": "revoked"}
+    if payload.get("v", 0) != row["activation_version"]:
+        conn.close()
+        return 401, {"error": "activation_reset"}
     now = int(time.time())
     if row["expires_at"] and row["expires_at"] <= now:
         conn.close(); return 401, {"error": "key_expired"}
@@ -120,5 +152,5 @@ def validate(token, device):
         conn.close(); return 401, {"error": "unbound"}
     conn.execute("UPDATE bindings SET last_seen=%s WHERE key_id=%s AND device=%s", (now, row["id"], device))
     conn.commit()
-    tok = sign_token(row["id"], device, row["plan"], row["expires_at"])
+    tok = sign_token(row["id"], device, row["plan"], row["expires_at"], row["activation_version"])
     conn.close(); return 200, {"token": tok}

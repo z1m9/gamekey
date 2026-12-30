@@ -3,7 +3,7 @@ import os
 import secrets
 import time
 from collections import defaultdict
-from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
 import gk_core
 
 app = Flask(__name__)
@@ -101,7 +101,7 @@ def headers(response):
 @app.route("/admin/login", methods=["GET", "POST"])
 def login():
     if not admin_configured():
-        return render_template("admin.html", mode="setup"), 503
+        return render_template("server/admin.html", mode="setup"), 503
     error = None
     if request.method == "POST":
         require_csrf()
@@ -109,7 +109,7 @@ def login():
         now = time.monotonic()
         login_failures[ip] = [t for t in login_failures[ip] if now-t<300]
         if len(login_failures[ip]) >= 8:
-            return render_template("admin.html", mode="login", csrf=csrf(), error="Too many attempts. Try again in five minutes."), 429
+            return render_template("server/admin.html", mode="login", csrf=csrf(), error="Too many attempts. Try again in five minutes."), 429
         if hmac.compare_digest(request.form.get("password", "").encode(), os.environ["GK_ADMIN_PASSWORD"].encode()):
             login_failures.pop(ip, None)
             session.clear()
@@ -118,12 +118,12 @@ def login():
             return redirect(url_for("dashboard"))
         login_failures[ip].append(now)
         error = "Incorrect password."
-    return render_template("admin.html", mode="login", csrf=csrf(), error=error)
+    return render_template("server/admin.html", mode="login", csrf=csrf(), error=error)
 
 @app.get("/admin")
 def dashboard():
     if not admin_configured():
-        return render_template("admin.html", mode="setup"), 503
+        return render_template("server/admin.html", mode="setup"), 503
     if not session.get("admin"):
         return redirect(url_for("login"))
     with gk_core.db() as conn:
@@ -133,28 +133,62 @@ def dashboard():
         totals = conn.execute("""SELECT COUNT(*) AS total,
             COALESCE(SUM(CASE WHEN enabled=1 AND (expires_at IS NULL OR expires_at>%s) THEN 1 ELSE 0 END),0) AS active
             FROM keys""", (int(time.time()),)).fetchone()
-    return render_template("admin.html", mode="dashboard", csrf=csrf(), rows=rows,
+    return render_template("server/admin.html", mode="dashboard", csrf=csrf(), rows=rows,
                            totals=totals, now=int(time.time()), display_key=gk_core.display_key)
 
 @app.post("/admin/create")
 def create_key():
     require_admin()
     require_csrf()
-    try:
-        days = int(request.form.get("days", ""))
-        count = int(request.form.get("count", "1"))
-        if days not in (7, 30) or not 1 <= count <= 20: raise ValueError()
-    except ValueError:
+    days = validity_days()
+    count = request.form.get("count", type=int) if "count" in request.form else 1
+    if count is None or not 1 <= count <= 20:
         abort(400)
-    gk_core.generate_keys(count, plan="weekly" if days == 7 else "monthly", days=days)
+    gk_core.generate_keys(count, plan=plan_name(days), days=days)
+    key_label = "key" if count == 1 else "keys"
+    day_label = "day" if days == 1 else "days"
+    flash(f"Created {count} {key_label} valid for {days} {day_label}.")
+    return redirect(url_for("dashboard"))
+
+def validity_days():
+    days = request.form.get("days", type=int)
+    # The expiry must remain in the range of calendar dates the dashboard displays.
+    if days is None or not 1 <= days <= (253402300799 - int(time.time())) // 86400:
+        abort(400)
+    return days
+
+def plan_name(days):
+    return {1: "1 day", 7: "weekly", 30: "monthly"}.get(days, f"{days} days")
+
+@app.post("/admin/<int:key_id>/expiry")
+def edit_expiry(key_id):
+    require_admin()
+    require_csrf()
+    days = validity_days()
+    if not gk_core.set_key_expiry(key_id, days, plan_name(days)):
+        abort(404)
+    unit = "day" if days == 1 else "days"
+    flash(f"Key validity updated to {days} {unit} from now.")
     return redirect(url_for("dashboard"))
 
 @app.post("/admin/<int:key_id>/toggle")
 def toggle(key_id):
     require_admin()
     require_csrf()
-    with gk_core.db() as conn:
-        conn.execute("UPDATE keys SET enabled=1-enabled WHERE id=%s", (key_id,))
+    enabled = request.form.get("enabled")
+    if enabled not in ("0", "1"):
+        abort(400)
+    gk_core.set_key_enabled(key_id, int(enabled))
+    return redirect(url_for("dashboard"))
+
+@app.post("/admin/<int:key_id>/reset")
+def reset_device(key_id):
+    require_admin()
+    require_csrf()
+    activation_version = request.form.get("activation_version", type=int)
+    if activation_version is None or not 0 <= activation_version < 2**63:
+        abort(400)
+    gk_core.reset_devices(key_id, activation_version)
     return redirect(url_for("dashboard"))
 
 @app.post("/admin/logout")
