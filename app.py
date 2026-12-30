@@ -140,14 +140,18 @@ def dashboard():
 def create_key():
     require_admin()
     require_csrf()
-    days = validity_days()
     count = request.form.get("count", type=int) if "count" in request.form else 1
     if count is None or not 1 <= count <= 20:
         abort(400)
-    gk_core.generate_keys(count, plan=plan_name(days), days=days)
+    lifetime = request.form.get("lifetime") == "1"
+    days = None if lifetime else validity_days()
+    gk_core.generate_keys(count, plan="lifetime" if lifetime else plan_name(days), days=days)
     key_label = "key" if count == 1 else "keys"
-    day_label = "day" if days == 1 else "days"
-    flash(f"Created {count} {key_label} valid for {days} {day_label}.")
+    if lifetime:
+        flash(f"Created {count} lifetime {key_label}.")
+    else:
+        day_label = "day" if days == 1 else "days"
+        flash(f"Created {count} {key_label} valid for {days} {day_label}.")
     return redirect(url_for("dashboard"))
 
 def validity_days():

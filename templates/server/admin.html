@@ -73,6 +73,8 @@
     .create { display: grid; grid-template-columns: minmax(0, 1fr) minmax(72px, .55fr) max-content; align-items: end; gap: 10px; }
     .field { display: grid; gap: 6px; min-width: 0; }
     .create button { min-height: 46px; }
+    .lifetime-option { display: inline-flex; grid-column: 1/-1; align-items: center; gap: 8px; min-height: 32px; width: fit-content; }
+    .lifetime-option input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--accent); }
     .issuer p { margin-top: 8px; color: var(--muted); font-size: .87rem; }
     .notice { margin: 0 0 18px; padding: 12px 15px; border: 1px solid #c2dfcc; border-radius: 10px; background: var(--tint); color: #174a35; }
     .panel-title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 20px; }
@@ -192,15 +194,16 @@
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <div class="field">
               <label for="days">Validity in days</label>
-              <input id="days" name="days" type="number" inputmode="numeric" min="1" step="1" value="7" aria-describedby="duration-note" required>
+              <input id="days" name="days" type="number" inputmode="numeric" min="1" step="1" value="7" aria-describedby="duration-note">
             </div>
             <div class="field">
               <label for="count">Quantity</label>
               <input id="count" name="count" type="number" inputmode="numeric" min="1" max="20" value="1" required>
             </div>
             <button type="submit">Create keys</button>
+            <label class="lifetime-option"><input type="checkbox" name="lifetime" value="1"> Lifetime</label>
           </form>
-          <p id="duration-note">Validity starts when the key is created.</p>
+          <p id="duration-note">Choose Lifetime to issue keys with no expiry date.</p>
         </section>
       </div>
 
@@ -222,7 +225,7 @@
                     {% elif row.expires_at and row.expires_at <= now %}<span class="status expired">Expired</span>
                     {% else %}<span class="status">Active</span>{% endif %}
                   </td>
-                  <td data-label="Expires (UTC)">{{ row.expires_at|datefmt }}</td>
+                  <td data-label="Expires (UTC)">{{ row.expires_at|datefmt if row.expires_at is not none else 'Lifetime' }}</td>
                   <td data-label="Devices">{{ row.used_devices }} / {{ row.max_devices }}</td>
                   <td>
                     <div class="actions">
