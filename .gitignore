@@ -1,1 +1,6 @@
 .venv/
+.data/
+keys.db
+private.key
+__pycache__/
+.env
