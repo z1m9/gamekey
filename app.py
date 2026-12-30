@@ -57,7 +57,20 @@ def home():
 @app.get("/health")
 def health():
     ready = signing_ready()
+    if ready:
+        try:
+            with gk_core.db() as conn:
+                conn.execute("SELECT 1")
+        except Exception:
+            app.logger.error("Database readiness check failed")
+            ready = False
     return jsonify({"ok": ready, "product": gk_core.PRODUCT_ID}), 200 if ready else 503
+
+@app.get("/public-key")
+def public_key():
+    if not signing_ready():
+        return jsonify({"error": "service_not_configured"}), 503
+    return jsonify({"product": gk_core.PRODUCT_ID, "public_key": gk_core.public_key_b64u(), "encoding": "base64url", "algorithm": "Ed25519"})
 
 def admin_configured():
     return len(os.environ.get("GK_ADMIN_PASSWORD", "")) >= 16 and len(os.environ.get("GK_SESSION_SECRET", "")) >= 32
@@ -118,7 +131,7 @@ def dashboard():
             FROM keys k LEFT JOIN bindings b ON b.key_id=k.id
             GROUP BY k.id ORDER BY k.id DESC LIMIT 250""").fetchall()
         totals = conn.execute("""SELECT COUNT(*) AS total,
-            COALESCE(SUM(CASE WHEN enabled=1 AND (expires_at IS NULL OR expires_at>?) THEN 1 ELSE 0 END),0) AS active
+            COALESCE(SUM(CASE WHEN enabled=1 AND (expires_at IS NULL OR expires_at>%s) THEN 1 ELSE 0 END),0) AS active
             FROM keys""", (int(time.time()),)).fetchone()
     return render_template("admin.html", mode="dashboard", csrf=csrf(), rows=rows,
                            totals=totals, now=int(time.time()), display_key=gk_core.display_key)
@@ -141,7 +154,7 @@ def toggle(key_id):
     require_admin()
     require_csrf()
     with gk_core.db() as conn:
-        conn.execute("UPDATE keys SET enabled=1-enabled WHERE id=?", (key_id,))
+        conn.execute("UPDATE keys SET enabled=1-enabled WHERE id=%s", (key_id,))
     return redirect(url_for("dashboard"))
 
 @app.post("/admin/logout")
