@@ -3,8 +3,9 @@ import base64, json, os, secrets, sqlite3, time
 from nacl.signing import SigningKey, VerifyKey
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "keys.db")
-PRIV_PATH = os.path.join(BASE_DIR, "private.key")
+DATA_DIR = os.environ.get("GK_DATA_DIR", os.path.join(BASE_DIR, ".data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.path.join(DATA_DIR, "keys.db")
 PRODUCT_ID = os.environ.get("GK_PRODUCT_ID", "mygame.ios")
 TOKEN_TTL = int(os.environ.get("GK_TOKEN_TTL", str(3 * 24 * 3600)))
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -38,12 +39,10 @@ def init_db():
     conn.commit(); conn.close()
 
 def signing_key():
-    if not os.path.exists(PRIV_PATH):
-        sk = SigningKey.generate()
-        with open(PRIV_PATH, "w") as f: f.write(b64u(bytes(sk)))
-        os.chmod(PRIV_PATH, 0o600)
-    with open(PRIV_PATH) as f:
-        return SigningKey(b64u_dec(f.read().strip()))
+    seed = os.environ.get("GK_SIGNING_SEED", "")
+    if not seed:
+        raise RuntimeError("GK_SIGNING_SEED is not configured")
+    return SigningKey(b64u_dec(seed))
 
 def public_key_b64u():
     return b64u(bytes(signing_key().verify_key))
@@ -65,10 +64,10 @@ def generate_keys(count, plan="standard", max_devices=1, days=None):
         made.append(raw)
     conn.commit(); conn.close(); return made
 
-def sign_token(kid, device, plan):
+def sign_token(kid, device, plan, expires_at=None):
     now = int(time.time())
     payload = {"p": PRODUCT_ID, "kid": kid, "d": device, "plan": plan,
-               "iat": now, "exp": now + TOKEN_TTL}
+               "iat": now, "exp": min(now + TOKEN_TTL, expires_at) if expires_at else now + TOKEN_TTL}
     body = b64u(json.dumps(payload, separators=(",", ":")).encode())
     msg = ("gk1." + body).encode()
     sig = signing_key().sign(msg).signature
@@ -79,8 +78,9 @@ def verify_token(token):
     if len(parts) != 3 or parts[0] != "gk1": return None
     try:
         msg = (parts[0] + "." + parts[1]).encode()
-        raw = VerifyKey(bytes(signing_key().verify_key)).verify(msg, b64u_dec(parts[2])).message
-        payload = json.loads(raw.decode())
+        VerifyKey(bytes(signing_key().verify_key)).verify(msg, b64u_dec(parts[2]))
+        payload = json.loads(b64u_dec(parts[1]).decode())
+        if not isinstance(payload, dict) or not isinstance(payload.get("exp"), int) or payload["exp"] <= int(time.time()): return None
     except Exception:
         return None
     return payload if payload.get("p") == PRODUCT_ID else None
@@ -89,11 +89,12 @@ def activate(key, device):
     key_n = normalize_key(key); device = device.strip().upper()
     if len(key_n) < 10 or not device: return 400, {"error": "invalid_request"}
     conn = db()
+    conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT * FROM keys WHERE key=?", (key_n,)).fetchone()
     if not row: conn.close(); return 404, {"error": "invalid_key"}
     if not row["enabled"]: conn.close(); return 403, {"error": "disabled"}
     now = int(time.time())
-    if row["expires_at"] and row["expires_at"] < now:
+    if row["expires_at"] and row["expires_at"] <= now:
         conn.close(); return 403, {"error": "key_expired"}
     devices = {b["device"] for b in conn.execute("SELECT device FROM bindings WHERE key_id=?", (row["id"],))}
     if device not in devices:
@@ -104,7 +105,7 @@ def activate(key, device):
     else:
         conn.execute("UPDATE bindings SET last_seen=? WHERE key_id=? AND device=?", (now, row["id"], device))
     conn.commit()
-    tok = sign_token(row["id"], device, row["plan"])
+    tok = sign_token(row["id"], device, row["plan"], row["expires_at"])
     conn.close(); return 200, {"token": tok}
 
 def validate(token, device):
@@ -115,11 +116,11 @@ def validate(token, device):
     row = conn.execute("SELECT * FROM keys WHERE id=?", (payload.get("kid"),)).fetchone()
     if not row or not row["enabled"]: conn.close(); return 401, {"error": "revoked"}
     now = int(time.time())
-    if row["expires_at"] and row["expires_at"] < now:
+    if row["expires_at"] and row["expires_at"] <= now:
         conn.close(); return 401, {"error": "key_expired"}
     if not conn.execute("SELECT 1 FROM bindings WHERE key_id=? AND device=?", (row["id"], device)).fetchone():
         conn.close(); return 401, {"error": "unbound"}
     conn.execute("UPDATE bindings SET last_seen=? WHERE key_id=? AND device=?", (now, row["id"], device))
     conn.commit()
-    tok = sign_token(row["id"], device, row["plan"])
+    tok = sign_token(row["id"], device, row["plan"], row["expires_at"])
     conn.close(); return 200, {"token": tok}
