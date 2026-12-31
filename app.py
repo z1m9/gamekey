@@ -28,6 +28,7 @@ def payload():
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
 
+@app.post("/n/a")
 @app.post("/activate")
 def activate():
     d = payload()
