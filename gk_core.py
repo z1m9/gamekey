@@ -59,7 +59,7 @@ def generate_keys(count, plan="standard", max_devices=1, days=None):
     expires_at = now + days * 86400 if days else None
     made = []
     for _ in range(count):
-        raw = "".join(secrets.choice(ALPHABET) for _ in range(20))
+        raw = "NINJA" + "".join(secrets.choice(ALPHABET) for _ in range(12))
         conn.execute("INSERT INTO keys(key, plan, max_devices, expires_at, created_at) VALUES (%s,%s,%s,%s,%s)",
                      (raw, plan, max_devices, expires_at, now))
         made.append(raw)
